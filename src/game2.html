@@ -1016,6 +1016,7 @@ async function boot() {
   warming = false;
   await breathe();
   $('loading').hidden = true;
+  window.__game = gameHooks;
   try { sessionStorage.removeItem('booting'); } catch (_) {}
   if (COARSE && innerHeight > innerWidth) setTimeout(() => toast('Turn your phone sideways for more room', 4000), 800); // v51
   if (LITE) setTimeout(() => prewarmSlowly(), 1500); else prewarm(); // v53: phones show the game first
@@ -6689,6 +6690,7 @@ function perfSample(raw, cpu, render) {
 }
 // ---------------- loop ----------------
 const timer = new THREE.Timer();
+let gameHooks = null; // v53: on window.__game once the loading screen is gone, so tests start on a shown game
 let warming = true; // v53: true while the loading screen is up: the loop updates but doesn't draw
 function start() {
   $('respawnbtn').addEventListener('click', () => respawn());
@@ -6733,7 +6735,7 @@ function start() {
   });
   $('perf').hidden = !perf.on;
   setGear(gear, true);
-  window.__game = { character: () => { let n = null; hero.traverse((o) => { if (!n && o.isSkinnedMesh) n = o.name; }); return n; }, enemies: () => soldiers().map((e) => ({ id: e.id, state: e.state, hp: e.hp, pos: e.g.position.toArray().map((v) => +v.toFixed(1)), death: e.deathType || null, clip: e.actName, body: e.body, size: +(e.size || 1).toFixed(3) })),
+  gameHooks = { character: () => { let n = null; hero.traverse((o) => { if (!n && o.isSkinnedMesh) n = o.name; }); return n; }, enemies: () => soldiers().map((e) => ({ id: e.id, state: e.state, hp: e.hp, pos: e.g.position.toArray().map((v) => +v.toFixed(1)), death: e.deathType || null, clip: e.actName, body: e.body, size: +(e.size || 1).toFixed(3) })),
     firePistol, forcePush, throwGrenade, deathCounts, perf,
     // test hook: cut the i-th living soldier as if the blade passed through that part (see CUTS)
     cutEnemy(i, name) { const e = soldiers().filter((x) => x.state !== 'dead')[i]; const c = CUTS.find((x) => x[0] === name); if (!e || !c) return null; applyCut(e, c, new V3(1, 0, 0)); return e.id; },
