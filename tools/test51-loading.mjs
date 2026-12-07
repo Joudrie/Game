@@ -7,9 +7,9 @@ let fail = 0; const check = (ok, msg) => { console.log(ok ? 'ok  ' : 'FAIL', msg
 const state = (p) => p.evaluate(() => ({ hidden: document.getElementById('loading').hidden, msg: document.getElementById('loadmsg').textContent, info: !document.getElementById('loadinfo').hidden, copy: !document.getElementById('loadcopy').hidden, stage: window.__load?.stage, details: window.__loadDetails?.() }));
 {
   const ctx = await b.newContext({ ...devices['iPhone 13'] }); const p = await ctx.newPage();
-  await p.goto(URL); await p.waitForFunction(() => window.__game, null, { timeout: 120000 }); await p.waitForTimeout(500);
+  await p.goto(URL); await p.waitForFunction(() => window.__game && document.getElementById('loading').hidden, null, { timeout: 120000 }); await p.waitForTimeout(500);
   const s = await state(p);
-  check(s.hidden && !s.info && s.stage === 'setup', `a normal load finishes and hides the screen (last step ${s.stage})`);
+  check(s.hidden && !s.info && s.stage === 'shaders', `a normal load finishes and hides the screen (last step ${s.stage})`);
   await ctx.close();
 }
 {

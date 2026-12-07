@@ -567,6 +567,15 @@ renderer.toneMapping = THREE.NoToneMapping;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.domElement.tabIndex = 0;
+// v53 (owner: loads for minutes, and switching apps doesn't help): iPhones can throw away a page's graphics while it's
+// in the background. Nothing comes back from that, so reload as soon as the page is on screen again.
+renderer.domElement.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault(); try { window.__load.errs.push('webgl context lost'); } catch (_) {}
+  let n = 0; try { n = +(sessionStorage.getItem('glreloads') || 0); if (n < 2) sessionStorage.setItem('glreloads', n + 1); } catch (_) { n = 2; }
+  if (n >= 2) return; // twice already this tab: stop, so a phone that keeps losing it doesn't reload forever
+  const go = () => location.reload();
+  if (document.hidden) document.addEventListener('visibilitychange', go, { once: true }); else setTimeout(go, 500);
+});
 stage.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
@@ -891,11 +900,40 @@ function analyzeClip(root, clip) {
   return { speed, fwd, strike, dur: clip.duration };
 }
 
+// v53: give the page a frame between loading steps, so the step name and its timer show and the phone stays responsive
+// (before, the last step ran as one block: no timer, no Copy details, minutes on an iPhone). Falls back to a timer
+// because a background tab on a computer gets no frames.
+const breathe = () => new Promise((r) => { let done = false; const go = () => { if (!done) { done = true; setTimeout(r, 0); } }; requestAnimationFrame(go); setTimeout(go, 100); });
+const loadStep = (name, text) => { window.__loadStage(name, text); return breathe(); };
+// one object per kind of material, a frame for the page every ~40 ms of compiling, then wait until they're all ready
+async function compileInSteps(root) {
+  const seen = new Set(), reps = [];
+  root.traverseVisible((o) => {
+    if (!(o.isMesh || o.isPoints || o.isLine || o.isSprite) || !o.material) return;
+    const a = o.geometry?.attributes || {};
+    const key = [].concat(o.material).map((m) => m.uuid).join() + o.type + o.receiveShadow + !!a.color + !!a.tangent + !!o.morphTargetInfluences;
+    if (!seen.has(key)) { seen.add(key); reps.push(o); }
+  });
+  let t = performance.now();
+  for (let i = 0; i < reps.length; i++) {
+    renderer.compile(reps[i], camera, scene);
+    if (performance.now() - t > 40) { window.__loadStage('shaders', `Preparing graphics (${Math.round(100 * (i + 1) / reps.length)}%)…`); await breathe(); t = performance.now(); }
+  }
+  await renderer.compileAsync(root, camera); // all compiled by now: this only waits for the browser to finish them
+  // then hand the textures to the graphics chip one by one (the first frame did them all at once)
+  const texs = new Set();
+  for (const o of reps) for (const m of [].concat(o.material)) {
+    for (const v of Object.values(m)) if (v?.isTexture) texs.add(v);
+    for (const u of Object.values(m.uniforms || {})) if (u?.value?.isTexture) texs.add(u.value);
+  }
+  t = performance.now();
+  for (const tx of texs) { if (tx.image || tx.isRenderTargetTexture) { try { renderer.initTexture(tx); } catch (_) {} } if (performance.now() - t > 40) { await breathe(); t = performance.now(); } }
+}
 async function boot() {
   const A = window.__ASSETS;
-  window.__loadStage('hero', 'Loading your character and animations…');
+  await loadStep('hero', 'Loading your character and animations…');
   const [h, u1, u2] = await Promise.all([parseGLB(A.hero), parseGLB(A.ual1), parseGLB(A.ual2)]);
-  window.__loadStage('guns', 'Loading weapons…');
+  await loadStep('guns', 'Loading weapons…');
   log('boot', BUILD);
   for (const c of [...u1.animations, ...u2.animations]) clips.set(c.name, c);
   for (const j of (EXTRA.clips || [])) { if (j.T) for (const t of j.tracks) if (!t.times) t.times = j.T; const c = THREE.AnimationClip.parse(j); clips.set(c.name, c); } // tools/build2.py stores shared key times once per clip
@@ -904,7 +942,7 @@ async function boot() {
   for (const [k, v] of Object.entries(A.att || {})) { try { attModels[k] = (await parseGLB(v)).scene; } catch (e) { report('error', `Attachment ${k} failed: ` + e.message); } }
   for (const [k, v] of Object.entries(A.guns || {})) { try { gunModels[k] = (await parseGLB(v)).scene; } catch (e) { report('error', `Gun model ${k} failed: ` + e.message); } }
   for (const [k, v] of Object.entries(A.nades || {})) { try { nadeModels[k] = (await parseGLB(v)).scene; } catch (e) { report('error', `Grenade model ${k} failed: ` + e.message); } } // v48
-  window.__loadStage('world', 'Building the world…');
+  await loadStep('world', 'Building the world…');
   if (A.world) { try { const [wb, wn, wr] = await Promise.all([parseGLB(A.world.buildings), parseGLB(A.world.nature), A.world.roads ? parseGLB(A.world.roads) : null]); dressWorld(wb.scene, wn.scene, wr?.scene); } catch (e) { report('error', 'World models failed: ' + e.message); } }
   try { if (A.jetpack) jetpackModel = new OBJLoader().parse(new TextDecoder().decode(decodeB64(A.jetpack))); } catch (e) { report('error', 'Jetpack model failed: ' + e.message); }
   // height to 1.8 m, feet on the ground
@@ -921,7 +959,7 @@ async function boot() {
   hero = heroBody;
   // the soldiers wear the Quaternius SWAT officer, moved onto our skeleton by tools/reskin_swat.mjs (v21)
   let soldierBody = heroBody;
-  window.__loadStage('soldiers', 'Loading soldiers…');
+  await loadStep('soldiers', 'Loading soldiers…');
   if (A.enemy) { try { soldierBody = fit((await parseGLB(A.enemy)).scene); } catch (e) { report('error', 'Soldier model failed: ' + e.message); } }
   // v49: more bodies (owner: more variance in enemy models), all on the hero's skeleton (tools/reskin_enemy.mjs)
   const moreBodies = [];
@@ -951,26 +989,37 @@ async function boot() {
   enemyTemplates.length = 0; enemyTemplates.push(enemyTemplate);
   for (const b of moreBodies) { b.rotation.y = soldierBody.rotation.y; const t = cloneSkinned(b); t.userData.body = b.userData.body; enemyTemplates.push(t); }
   playerTemplate = cloneSkinned(hero); // your body when you die (v26), before the saber and guns are hung on it
-  window.__loadStage('props', 'Loading props and people…');
+  await loadStep('props', 'Loading props and people…');
   if (A.props) { try { initProps((await parseGLB(A.props)).scene); } catch (e) { report('error', 'Prop models failed: ' + e.message); } } // v36
   if (A.civ) { try { prepareCivilians((await parseGLB(A.civ)).scene, heroBody.scale); } catch (e) { report('error', 'Civilian models failed: ' + e.message); } } // v35
   if (soldierBody === heroBody) enemyTemplate.traverse((o) => { if (o.isMesh) { o.material = o.material.clone(); o.material.color = new THREE.Color(0x6a7482); } });
-  window.__loadStage('setup', 'Getting everything ready…');
+  await loadStep('setup', 'Getting everything ready…');
   lean.add(hero);
   poseClip('Sword_Block', 0.45, 'STANCE_HighGuard');
   poseClip('Sword_Dash', 0.35, 'STANCE_Lunge');
-  computeMounts(); rebuildSabers(); buildRifle(); buildPistol(); buildGuns(); for (const k of Object.keys(guns)) applyAtt(k); buildFist(); buildGuardPose(); buildJetpack(); buildMags(); renderThumbs();
+  computeMounts(); rebuildSabers(); buildRifle(); buildPistol(); buildGuns(); for (const k of Object.keys(guns)) applyAtt(k); buildFist(); buildGuardPose(); buildJetpack(); buildMags();
+  await breathe(); renderThumbs(); await breathe();
   mixer = new THREE.AnimationMixer(hero);
   mixer.addEventListener('finished', onFinished);
   window.__cal = Object.fromEntries(Object.entries(cal).map(([k, v]) => [k, [+v.speed.toFixed(2), Math.round((v.angle || 0) * 57.3)]]));
-  $('loading').hidden = true;
-  try { sessionStorage.removeItem('booting'); } catch (_) {}
-  if (COARSE && innerHeight > innerWidth) setTimeout(() => toast('Turn your phone sideways for more room', 4000), 800); // v51
   renderClass(); buildMoves(); setupInventoryUI();
   gear = ITEMS[inv.hot[inv.active]?.id]?.gear || 'none'; // start holding whatever the selected hotbar slot holds
   if (ITEMS[inv.hot[inv.active]?.id]?.gun) setGunKind(ITEMS[inv.hot[inv.active].id].gun);
+  // v53: the game runs a few frames behind the loading screen without drawing (soldiers, people and effects appear),
+  // then their shaders compile a little at a time and one frame is drawn, instead of all of it in one frozen frame
   start();
-  prewarm();
+  await breathe(); await breathe();
+  await loadStep('shaders', 'Preparing graphics…');
+  try { await compileInSteps(scene); } catch (e) { log('compile failed', e.message); }
+  await breathe();
+  try { renderer.render(scene, camera); } catch (_) {}
+  warming = false;
+  await breathe();
+  $('loading').hidden = true;
+  window.__game = gameHooks;
+  try { sessionStorage.removeItem('booting'); } catch (_) {}
+  if (COARSE && innerHeight > innerWidth) setTimeout(() => toast('Turn your phone sideways for more room', 4000), 800); // v51
+  if (LITE) setTimeout(() => prewarmSlowly(), 1500); else prewarm(); // v53: phones show the game first
 }
 // v33 (audit): compile the shaders of things that otherwise first appear mid-fight (every gun, the throwables, the
 // throw arc, tracers, sparks, gore), so the first pistol draw or grenade doesn't stall the game while they compile
@@ -987,6 +1036,27 @@ function prewarm() {
     renderer.compile(scene, camera);
     scene.remove(g); arcLine.visible = vis[0]; arcEnd.visible = vis[1];
     log('prewarm', renderer.info.programs.length, 'programs');
+  } catch (e) { log('prewarm failed', e.message); }
+}
+// v53: the same on phones, one object at a time after the game is showing (iPhones compile each shader while the page
+// waits, and 30 at once kept the loading screen up for minutes)
+async function prewarmSlowly() {
+  try {
+    const parts = [];
+    for (const k of Object.keys(guns)) parts.push(() => guns[k].root.clone(true));
+    for (const k of Object.keys(NADES)) parts.push(() => makeThrowable(k));
+    for (const t of enemyTemplates) parts.push(() => cloneSkinned(t));
+    parts.push(() => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.SphereGeometry(0.1, 6, 4), goreMat)); for (let i = 0; i < 3; i++) g.add(new THREE.Mesh(splatPlane, splatMaterial())); return g; });
+    for (const make of parts) {
+      const o = make(); o.position.copy(player.position).add(new V3(0, -40, 0)); o.updateMatrixWorld(true);
+      await renderer.compileAsync(o, camera, scene);
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    const vis = [arcLine.visible, arcEnd.visible]; arcLine.visible = arcEnd.visible = true;
+    const at = player.position.clone().add(new V3(0, -40, 0)); tracer(at, at.clone().add(UP), 0xfff1c2); flash(at); sparks(at, UP);
+    await renderer.compileAsync(scene, camera);
+    arcLine.visible = vis[0]; arcEnd.visible = vis[1];
+    log('prewarm (slow)', renderer.info.programs.length, 'programs');
   } catch (e) { log('prewarm failed', e.message); }
 }
 boot().catch((e) => { console.error(e); window.__load.errs.push('boot: ' + (e.message || e)); window.__loadStage('failed', 'The game failed to load: ' + (e.message || e)); document.querySelector('#loading .bar').hidden = true; });
@@ -5009,7 +5079,7 @@ function strafeWeights(C) {
 // ---------------- T-pose watchdog and reports ----------------
 // Checks every frame that the body is posed and fully covered by animation. If it catches a T-pose,
 // a coverage gap, a missing clip or a script error, it saves a report (state + last events) for Claude to read.
-const BUILD = 'v52 · 2026-10-03';
+const BUILD = 'v53 · 2026-12-07';
 const events = [];
 function log(...a) { events.push(`${(performance.now() / 1000).toFixed(1)}s ${a.join(' ')}`); if (events.length > 40) events.shift(); }
 let dbState = 'waiting', db = null, bindQ = null, lastReport = null, lastDev = 9, lastLeg = 1, lastArm = 1, tposeT = 0, covT = 0;
@@ -6620,6 +6690,8 @@ function perfSample(raw, cpu, render) {
 }
 // ---------------- loop ----------------
 const timer = new THREE.Timer();
+let gameHooks = null; // v53: on window.__game once the loading screen is gone, so tests start on a shown game
+let warming = true; // v53: true while the loading screen is up: the loop updates but doesn't draw
 function start() {
   $('respawnbtn').addEventListener('click', () => respawn());
   initFireFx();
@@ -6658,12 +6730,12 @@ function start() {
     }
     const t1 = performance.now();
     if (debugCam) { camera.position.copy(debugCam.pos); camera.lookAt(debugCam.at); }
-    renderer.render(scene, camera);
+    if (!warming) renderer.render(scene, camera);
     perfSample(raw, t1 - t0, performance.now() - t1);
   });
   $('perf').hidden = !perf.on;
   setGear(gear, true);
-  window.__game = { character: () => { let n = null; hero.traverse((o) => { if (!n && o.isSkinnedMesh) n = o.name; }); return n; }, enemies: () => soldiers().map((e) => ({ id: e.id, state: e.state, hp: e.hp, pos: e.g.position.toArray().map((v) => +v.toFixed(1)), death: e.deathType || null, clip: e.actName, body: e.body, size: +(e.size || 1).toFixed(3) })),
+  gameHooks = { character: () => { let n = null; hero.traverse((o) => { if (!n && o.isSkinnedMesh) n = o.name; }); return n; }, enemies: () => soldiers().map((e) => ({ id: e.id, state: e.state, hp: e.hp, pos: e.g.position.toArray().map((v) => +v.toFixed(1)), death: e.deathType || null, clip: e.actName, body: e.body, size: +(e.size || 1).toFixed(3) })),
     firePistol, forcePush, throwGrenade, deathCounts, perf,
     // test hook: cut the i-th living soldier as if the blade passed through that part (see CUTS)
     cutEnemy(i, name) { const e = soldiers().filter((x) => x.state !== 'dead')[i]; const c = CUTS.find((x) => x[0] === name); if (!e || !c) return null; applyCut(e, c, new V3(1, 0, 0)); return e.id; },

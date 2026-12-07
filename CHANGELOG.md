@@ -2,6 +2,14 @@
 
 Playable build: `dist/index.html`, also published at the claude.ai artifact link. Every report the game sends includes its build number (`build: "v11 · …"`), so we can tell which version you were playing.
 
+## v53: the last loading step no longer freezes the phone (owner: "Getting everything ready…" for minutes on an iPhone)
+Test: `tools/test51-loading.mjs`.
+- **What was wrong:** after the download, the last step ran as one block of about 60 shader compiles (every gun, grenade, soldier body, the world and the shadows). Chrome compiles shaders in the background, but an iPhone compiles each one while the page waits, so the screen sat on "Getting everything ready…" with no timer and no Copy details button (the timer couldn't tick either).
+- **Steps with room to breathe:** the page gets a frame between loading steps, so the step name, its timer and Copy details all show.
+- **A new step, "Preparing graphics (n%)…":** the game runs a couple of frames behind the loading screen without drawing (soldiers, people and effects appear), then compiles their shaders one material at a time, uploads the textures one at a time, and draws one frame before the screen goes.
+- **Phones show the game first:** the shaders for guns, grenades and the other soldier bodies compile one at a time in the background after the game appears, instead of before it. Computers still do all of them up front.
+- **Switching apps:** an iPhone pauses a page in the background (nothing can load while you're away), and sometimes throws away its graphics. The game now reloads itself when you come back in that case, instead of hanging.
+
 ## v52: a loading screen that says what it's doing (owner: still loads forever on her phone)
 Test: `tools/test51-loading.mjs`.
 - **Steps with a timer:** the screen now says "Downloading the game (7 MB)…", then "Starting the 3D engine…", "Loading your character and animations…", "Loading weapons…", "Building the world…", "Loading soldiers…", "Loading props and people…", "Getting everything ready…", with the seconds spent on each step.
