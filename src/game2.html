@@ -883,7 +883,8 @@ function boneByName(root, name) {
 function analyzeClip(root, clip) {
   const m = new THREE.AnimationMixer(root), a = m.clipAction(clip); a.play();
   const N = 90, dt = clip.duration / N, L = [], R = [];
-  for (let i = 0; i < N; i++) { m.setTime(i * dt); root.updateMatrixWorld(true); L.push(lf.getWorldPosition(new V3())); R.push(rf.getWorldPosition(new V3())); }
+  const pel = boneByName(root, 'pelvis'); let pelY = 0;
+  for (let i = 0; i < N; i++) { m.setTime(i * dt); root.updateMatrixWorld(true); L.push(lf.getWorldPosition(new V3())); R.push(rf.getWorldPosition(new V3())); if (pel) pelY += pel.getWorldPosition(new V3()).y / N; }
   a.stop(); m.uncacheRoot(root);
   let minY = Infinity; for (let i = 0; i < N; i++) minY = Math.min(minY, L[i].y, R[i].y);
   const vx = [], vz = [];
@@ -897,7 +898,8 @@ function analyzeClip(root, clip) {
   const fwd = speed > 1e-4 ? slide.clone().negate().normalize() : new V3(0, 0, 1);
   let best = -Infinity, strike = 0;
   L.forEach((p, i) => { const d = p.x * fwd.x + p.z * fwd.z; if (d > best) { best = d; strike = i / N; } });
-  return { speed, fwd, strike, dur: clip.duration };
+  const base = root.getWorldPosition(new V3()).y;
+  return { speed, fwd, strike, dur: clip.duration, floor: minY - base, hips: pelY - base };
 }
 
 // v53: give the page a frame between loading steps, so the step name and its timer show and the phone stays responsive
@@ -988,6 +990,7 @@ async function boot() {
   enemyTemplate = cloneSkinned(soldierBody); enemyTemplate.userData.body = 'terrorist';
   enemyTemplates.length = 0; enemyTemplates.push(enemyTemplate);
   for (const b of moreBodies) { b.rotation.y = soldierBody.rotation.y; const t = cloneSkinned(b); t.userData.body = b.userData.body; enemyTemplates.push(t); }
+  applyLook(hero, heroLook); // v54: a soldier's body can only go on once the bodies are loaded
   playerTemplate = cloneSkinned(hero); // your body when you die (v26), before the saber and guns are hung on it
   await loadStep('props', 'Loading props and people…');
   if (A.props) { try { initProps((await parseGLB(A.props)).scene); } catch (e) { report('error', 'Prop models failed: ' + e.message); } } // v36
@@ -1001,7 +1004,7 @@ async function boot() {
   await breathe(); renderThumbs(); await breathe();
   mixer = new THREE.AnimationMixer(hero);
   mixer.addEventListener('finished', onFinished);
-  window.__cal = Object.fromEntries(Object.entries(cal).map(([k, v]) => [k, [+v.speed.toFixed(2), Math.round((v.angle || 0) * 57.3)]]));
+  window.__cal = Object.fromEntries(Object.entries(cal).map(([k, v]) => [k, [+v.speed.toFixed(2), Math.round((v.angle || 0) * 57.3), +(v.floor ?? 0).toFixed(2), +(v.hips ?? 0).toFixed(2)]]));
   renderClass(); buildMoves(); setupInventoryUI();
   gear = ITEMS[inv.hot[inv.active]?.id]?.gear || 'none'; // start holding whatever the selected hotbar slot holds
   if (ITEMS[inv.hot[inv.active]?.id]?.gun) setGunKind(ITEMS[inv.hot[inv.active].id].gun);
@@ -1078,7 +1081,9 @@ function actO(name) {
 // would otherwise let those bones drift back to the T-pose while it plays.
 function fillMissingTracks() {
   const ref = clips.get('Idle_Loop'); if (!ref) return;
-  const base = ref.tracks.filter((t) => /\.quaternion$/.test(t.name) || t.name === 'pelvis.position')
+  // v54: root.position too. Clips from other packs lack it, so anything that moved the root bone stayed moved and the
+  // body sank 0.9 m whenever one played (owner: "I sink through the floor" while walking, strafing or sneaking)
+  const base = ref.tracks.filter((t) => /\.quaternion$/.test(t.name) || t.name === 'pelvis.position' || t.name === 'root.position')
     .map((t) => [t.name, t.constructor, Array.from(t.values.slice(0, t.getValueSize()))]);
   for (const c of clips.values()) {
     const have = new Set(c.tracks.map((t) => t.name));
@@ -1139,13 +1144,38 @@ const SABER_COLORS = { Green: 0x35e06a, Blue: 0x3a8dff, Purple: 0x9b5cff, Red: 0
 let charCfg = 'superhero'; // The Second is shelved (v21): not embedded in the build, so the Superhero plays
 // v34 (audit Batch 3): the hero wears Quaternius' Ranger outfit (CC0, tools/dress_hero.mjs); 'superhero' is the old bare look
 let heroLook = 'ranger';
-try { const l = localStorage.getItem('herolook'); if (l === 'ranger' || l === 'superhero') heroLook = l; } catch (_) {}
+try { const l = localStorage.getItem('herolook'); if (l === 'ranger' || l === 'superhero' || /^body:\w+$/.test(l)) heroLook = l; } catch (_) {}
+// v54 (owner: "let me choose between all those options"): you can also wear any soldier's body, the OPFOR terrorist
+// included. Same skeleton, so their meshes ride your bones (as the disguise does), with their own materials
+const LOOKS = [['ranger', 'Ranger (hooded)'], ['superhero', 'Superhero'], ['body:terrorist', 'Terrorist (OPFOR)'], ['body:swat', 'SWAT officer'],
+  ['body:milsol', 'Soldier (ACU camo)'], ['body:insurgent', 'Insurgent'], ['body:american', 'US soldier (woodland)']];
+const lookButtons = () => LOOKS.filter(([k]) => !/^body:/.test(k) || enemyTemplates.some((t) => t.userData.body === k.slice(5)))
+  .map(([k, l]) => `<button type="button" data-look="${k}" aria-pressed="${heroLook === k}">${l}</button>`).join('');
+function bodySkin(root, t) {
+  const out = new THREE.Group(); out.name = 'bodyskin'; out.userData.body = t.userData.body;
+  const byName = {}; root.traverse((o) => { if (o.isBone) byName[o.name] = o; });
+  t.traverse((o) => {
+    if (!o.isSkinnedMesh) return;
+    const m = new THREE.SkinnedMesh(o.geometry, [].concat(o.material).length > 1 ? o.material.map((x) => x.clone()) : o.material.clone());
+    m.frustumCulled = false; m.castShadow = true;
+    m.bind(new THREE.Skeleton(o.skeleton.bones.map((b) => byName[b.name] || b), o.skeleton.boneInverses.map((x) => x.clone())), o.bindMatrix.clone());
+    out.add(m);
+  });
+  return out;
+}
+const under = (o, g) => { for (let p = o; p; p = p.parent) if (p === g) return true; return false; };
 // show one look on a model built from build/hero_dressed.glb: the outfit's meshes are named outfit_*, the bare body's
 // second primitive is everything below the neck, and the hair hides under the hood
 function applyLook(root, look) {
-  const ranger = look === 'ranger';
+  const body = /^body:/.test(look) ? look.slice(5) : null;
+  const ranger = look === 'ranger' || !!body;
+  let skin = root.getObjectByName('bodyskin');
+  if (skin && skin.userData.body !== body) { skin.removeFromParent(); skin = null; }
+  if (body && !skin) { const t = enemyTemplates.find((x) => x.userData.body === body); if (t) { skin = bodySkin(root, t); root.add(skin); } }
   root.traverse((o) => {
     if (!o.isMesh) return;
+    if (skin) { if (!under(o, skin) && o.isSkinnedMesh && !o.userData.aura && !(root === hero && disguise.mesh && under(o, disguise.mesh))) o.visible = false; return; }
+    if (o.isSkinnedMesh && !o.userData.aura && !(root === hero && disguise.on)) o.visible = true; // back from a soldier's body
     let n = o; while (n && n !== root && !/^outfit_/.test(n.name)) n = n.parent;
     if (n && n !== root) { o.visible = ranger; return; }
     const mat = o.material?.name || '';
@@ -3176,8 +3206,9 @@ function bladeCuts(dt) {
     const B1 = bl.localToWorld(new V3(0, 0, 0)), T1 = bl.localToWorld(new V3(0, u.L, 0));
     const B0 = u.p0 || B1, T0 = u.t0 || T1; u.p0 = B1; u.t0 = T1;
     const swinging = (atk && !atk.rec && !atk.heavy && atk.chain !== FISTS) || (atk && atk.heavy) || (thrown && thrown.sb === sb) || T1.distanceTo(T0) / Math.max(dt, 1e-3) > 3;
-    if (!swinging) continue;
-    for (const b of props.barrels) if (!b.gone && b.fuse === undefined && segDist(B1, T1, b.home.clone().add(new V3(0, 0.15, 0)), b.home.clone().add(new V3(0, b.h - 0.15, 0))) < b.r + BLADE_R) detonate(b, 0.08, 'saber'); // v36
+    // v54 (owner): a lit blade cuts whatever it touches, swinging or not: sprint past and graze them, or let them walk
+    // into it. Barrels still need a real swing, so brushing past one doesn't blow you up
+    if (swinging) for (const b of props.barrels) if (!b.gone && b.fuse === undefined && segDist(B1, T1, b.home.clone().add(new V3(0, 0.15, 0)), b.home.clone().add(new V3(0, b.h - 0.15, 0))) < b.r + BLADE_R) detonate(b, 0.08, 'saber'); // v36
     for (const e of enemies) {
       if (e.state === 'dead' || e.g.position.distanceTo(B1) > 3.2 || (takedown && takedown.e === e)) continue; // a takedown kills its own way
       let best = null;
@@ -5079,7 +5110,7 @@ function strafeWeights(C) {
 // ---------------- T-pose watchdog and reports ----------------
 // Checks every frame that the body is posed and fully covered by animation. If it catches a T-pose,
 // a coverage gap, a missing clip or a script error, it saves a report (state + last events) for Claude to read.
-const BUILD = 'v53 · 2026-12-07';
+const BUILD = 'v54 · 2026-12-08';
 const events = [];
 function log(...a) { events.push(`${(performance.now() / 1000).toFixed(1)}s ${a.join(' ')}`); if (events.length > 40) events.shift(); }
 let dbState = 'waiting', db = null, bindQ = null, lastReport = null, lastDev = 9, lastLeg = 1, lastArm = 1, tposeT = 0, covT = 0;
@@ -6473,7 +6504,7 @@ function buildMoves() {
     h.push(`</div>`);
   }
   h.push(`<h3>Look <small>what you wear</small></h3><div class="seg" role="group" aria-label="Look" style="grid-template-columns:repeat(2,1fr)">`); // v34
-  for (const [k, l] of [['ranger', 'Ranger (hooded)'], ['superhero', 'Superhero']]) h.push(`<button type="button" data-look="${k}" aria-pressed="${heroLook === k}">${l}</button>`);
+  h.push(lookButtons());
   h.push(`</div>`);
   h.push(`<h3>Class <small>your rules for now</small></h3><div class="seg" role="group" aria-label="Class">`);
   for (const [k, C] of Object.entries(CLASSES)) h.push(`<button type="button" data-class="${k}" aria-pressed="${k === klass}">${C.label}</button>`);
@@ -6509,7 +6540,7 @@ function buildMoves() {
     h.push(`</div>`);
   }
   h.push(`<h3>Look <small>what you wear</small></h3><div class="seg" role="group" aria-label="Look" style="grid-template-columns:repeat(2,1fr)">`); // v34, also in the Weapon panel
-  for (const [k, l] of [['ranger', 'Ranger (hooded)'], ['superhero', 'Superhero']]) h.push(`<button type="button" data-look="${k}" aria-pressed="${heroLook === k}">${l}</button>`);
+  h.push(lookButtons());
   h.push(`</div>`);
   h.push(`<h3>Presets</h3><div class="seg" role="group" aria-label="How moves are picked" style="grid-template-columns:repeat(2,1fr)">` +
     `<button type="button" data-movemode="mix" aria-pressed="${moveMode === 'mix'}">Mix it up</button><button type="button" data-movemode="fav" aria-pressed="${moveMode === 'fav'}">Always my favourites</button></div>` +
