@@ -2,6 +2,12 @@
 
 Playable build: `dist/index.html`, also published at the claude.ai artifact link. Every report the game sends includes its build number (`build: "v11 · …"`), so we can tell which version you were playing.
 
+## v54: no more sinking, wear any soldier, the saber cuts on touch (owner)
+Test: `tools/test52-v54.mjs`.
+- **You don't sink into the ground any more.** The walks and runs from other packs (Mixamo, the Strafe and Move-to packs, the stealth walk) had no track for the root bone's position, so once anything moved that bone it stayed moved: the body sank about 0.9 m, to the shoulders, whenever one played. That was sneaking (V), several walk and run variants, and strafing and running backwards. `fillMissingTracks` now gives every clip the root position too. All 29 walk, run and strafe clips now stand on the ground when posed during play.
+- **Wear any soldier:** Menu → Look (and the Weapon panel) now has the Terrorist (OPFOR), the SWAT officer, the soldier in ACU camo, the insurgent and the US soldier in woodland camo, next to the Ranger and the Superhero. The body rides your skeleton like the disguise does, keeps its own materials (the cloak can't recolour the soldiers), is kept after a reload and is the body you leave when you die. The disguise still works on top of it.
+- **A lit saber cuts whatever it touches,** swinging or not: sprint past a soldier and graze him, or let him walk into the blade. In a test sprinting past at five side offsets it cut all five (before: about 3 in 7). Barrels still need a real swing, so brushing past one doesn't set it off.
+
 ## v53: the last loading step no longer freezes the phone (owner: "Getting everything ready…" for minutes on an iPhone)
 Test: `tools/test51-loading.mjs`.
 - **What was wrong:** after the download, the last step ran as one block of about 60 shader compiles (every gun, grenade, soldier body, the world and the shadows). Chrome compiles shaders in the background, but an iPhone compiles each one while the page waits, so the screen sat on "Getting everything ready…" with no timer and no Copy details button (the timer couldn't tick either).
