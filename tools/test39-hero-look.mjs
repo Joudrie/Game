@@ -19,7 +19,7 @@ check(v.some((s) => /^Sphere005_Retopology004:/.test(s)) && v.some((s) => /^Eyes
 // Menu → Look → Superhero, by clicks
 await ev(() => __game.openMoves()); await p.waitForTimeout(100);
 const btns = await ev(() => [...document.querySelectorAll('#movesbody [data-look]')].map((x) => x.dataset.look + ':' + x.getAttribute('aria-pressed')));
-check(btns.join() === 'ranger:true,superhero:false', `Look buttons in the menu (${btns.join(', ')})`);
+check(btns.join() === 'ranger:true,superhero:false,body:terrorist:false,body:swat:false,body:milsol:false,body:insurgent:false,body:american:false', `Look buttons in the menu (${btns.join(', ')})`);
 await p.click('#movesbody [data-look="superhero"]');
 v = await parts();
 check(outfit(v) === 0 && bare(v) === 1, 'Superhero: the outfit goes, the bare body comes back');
